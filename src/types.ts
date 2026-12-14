@@ -75,6 +75,7 @@ export type NormalizedDocument = {
   resource?: string;
   sourcePath?: string;
   outputPath?: string;
+  projectedMdx?: boolean;
   headings: Array<{ depth: number; text: string; slug: string }>;
   links: Array<{ href: string; text: string }>;
   tags: string[];

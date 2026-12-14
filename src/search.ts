@@ -1,6 +1,7 @@
 import MiniSearch from "minisearch";
 import { buildGraph } from "./graph.js";
 import { readBundle } from "./reader.js";
+import { SectionIndex, type SectionRead, type SectionSelector } from "./sections.js";
 import type { Concept, KnowledgeGraph } from "./types.js";
 
 export type SearchResult = {
@@ -12,12 +13,16 @@ export type SearchResult = {
   resource?: string;
   snippet: string;
   score: number;
+  section?: SectionSelector;
+  choices?: string[];
 };
 
 type SearchFilters = {
   tags?: string[];
   type?: string;
 };
+
+type SearchOptions = SearchFilters & { limit?: number; sourceName?: string };
 
 type SearchHit = {
   id: string;
@@ -46,6 +51,17 @@ function snippet(concept: Concept, query: string, max = 240): string {
 
 const STOPWORDS = new Set([
   "about",
+  "an",
+  "at",
+  "be",
+  "do",
+  "in",
+  "is",
+  "it",
+  "of",
+  "on",
+  "or",
+  "to",
   "after",
   "and",
   "are",
@@ -90,6 +106,14 @@ function meaningfulQueryTerms(query: string): Set<string> {
   return terms;
 }
 
+function passageQueryTerms(query: string): Set<string> {
+  return new Set(
+    (query.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).filter(
+      (word) => word.length >= 2 && !STOPWORDS.has(word)
+    )
+  );
+}
+
 function matchesMeaningfulQueryTerm(hit: SearchHit, terms: Set<string>): boolean {
   if (terms.size === 0) return false;
   return (hit.queryTerms ?? []).some((term) => terms.has(term.toLowerCase()));
@@ -98,6 +122,7 @@ function matchesMeaningfulQueryTerm(hit: SearchHit, terms: Set<string>): boolean
 export class BundleSearch {
   readonly graph: KnowledgeGraph;
   private readonly index: MiniSearch<SearchDoc>;
+  private readonly sections = new Map<string, SectionIndex | undefined>();
 
   constructor(conceptsByAnyKey: Map<string, Concept>, graph?: KnowledgeGraph) {
     this.graph = graph ?? buildGraph(conceptsByAnyKey);
@@ -127,54 +152,68 @@ export class BundleSearch {
     return new BundleSearch(await readBundle(bundleDir));
   }
 
-  search(
-    query: string,
-    options: { type?: string; tags?: string[]; limit?: number } = {}
-  ): SearchResult[] {
-    const limit = options.limit ?? 10;
+  search(query: string, options: SearchOptions = {}): SearchResult[] {
     const trimmedQuery = query.trim();
-    const strict = this.resultsForHits(
-      this.index.search(trimmedQuery || MiniSearch.wildcard, { combineWith: "AND" }).slice(0, 100),
-      query,
+    const strict = this.filteredHits(
+      this.index.search(trimmedQuery || MiniSearch.wildcard, { combineWith: "AND" }),
       options
     );
-    if (!trimmedQuery || strict.length > 0 || trimmedQuery.split(/\s+/).length < 2)
-      return strict.slice(0, limit);
-
     const fallbackTerms = meaningfulQueryTerms(trimmedQuery);
-    const fallback = this.resultsForHits(
-      this.index
-        .search(trimmedQuery, { combineWith: "OR" })
-        .filter((hit) => matchesMeaningfulQueryTerm(hit, fallbackTerms))
-        .slice(0, 100),
-      query,
-      options
-    );
+    const hits =
+      strict.length > 0 || trimmedQuery.split(/\s+/).length < 2
+        ? strict
+        : this.filteredHits(
+            this.index
+              .search(trimmedQuery, { combineWith: "OR" })
+              .filter((hit) => matchesMeaningfulQueryTerm(hit, fallbackTerms)),
+            options
+          );
+    const terms = passageQueryTerms(query);
 
-    return fallback.slice(0, limit);
+    return hits
+      .slice(0, 100)
+      .slice(0, options.limit ?? 10)
+      .map(({ hit, concept }) => {
+        const local = terms.size
+          ? this.sectionsFor(concept)?.select(query, terms, options.sourceName)
+          : undefined;
+        return {
+          id: concept.id,
+          title: concept.title,
+          type: concept.type,
+          description: concept.description,
+          tags: concept.tags,
+          resource: concept.resource,
+          snippet: snippet(concept, query),
+          score: hit.score,
+          ...local
+        };
+      });
   }
 
-  private resultsForHits(hits: SearchHit[], query: string, options: SearchFilters): SearchResult[] {
+  readSection(id: string, sectionId: string, source?: string): SectionRead | undefined {
+    const concept = this.getConcept(id);
+    if (!concept || !/^[0-9a-f]{80}$/.test(sectionId)) return;
+    return this.sectionsFor(concept)?.read(sectionId, source);
+  }
+
+  private sectionsFor(concept: Concept): SectionIndex | undefined {
+    if (!this.sections.has(concept.id)) this.sections.set(concept.id, SectionIndex.create(concept));
+    return this.sections.get(concept.id);
+  }
+
+  private filteredHits(
+    hits: SearchHit[],
+    options: SearchFilters
+  ): Array<{ hit: SearchHit; concept: Concept }> {
     const tagFilter = new Set(options.tags ?? []);
     return hits
       .map((hit) => ({ hit, concept: this.graph.concepts.get(hit.id) }))
-      .filter((row): row is { hit: (typeof hits)[number]; concept: Concept } =>
-        Boolean(row.concept)
-      )
+      .filter((row): row is { hit: SearchHit; concept: Concept } => Boolean(row.concept))
       .filter(({ concept }) => !options.type || concept.type === options.type)
       .filter(
         ({ concept }) => tagFilter.size === 0 || concept.tags.some((tag) => tagFilter.has(tag))
-      )
-      .map(({ hit, concept }) => ({
-        id: concept.id,
-        title: concept.title,
-        type: concept.type,
-        description: concept.description,
-        tags: concept.tags,
-        resource: concept.resource,
-        snippet: snippet(concept, query),
-        score: hit.score
-      }));
+      );
   }
 
   getConcept(idOrPath: string): Concept | undefined {

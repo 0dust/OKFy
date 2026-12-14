@@ -437,6 +437,29 @@ describe("normalization", () => {
     expect(doc.inlineTags?.map((tag) => tag.tag)).toEqual(["real-tag"]);
   });
 
+  it("preserves a source-only MDX pointer and merges projection with frontmatter diagnostics", () => {
+    const doc = normalizeDocument({
+      sourceId: "router.mdx",
+      filePath: "docs/router.mdx",
+      contentType: "mdx",
+      discoveredAt,
+      raw: "---\ntitle: Router guide\nsource: app/guides/router\ntags: 123\n---\n\n{/* internal editorial direction */}"
+    });
+
+    expect(doc).toMatchObject({
+      projectedMdx: true,
+      title: "Router guide",
+      sourcePath: "docs/router.mdx",
+      markdown: "",
+      properties: { data: { source: "app/guides/router" } }
+    });
+    expect(doc.diagnostics?.map((diagnostic) => [diagnostic.code, diagnostic.sourcePath])).toEqual([
+      ["invalid_frontmatter_property", "docs/router.mdx"],
+      ["unresolved_mdx", "docs/router.mdx"]
+    ]);
+    expect(doc.diagnostics?.[1]?.message).toContain("without a visible body");
+  });
+
   it("derives semantic token values and ranges from exact source text", () => {
     const markdown = [
       "# Source",

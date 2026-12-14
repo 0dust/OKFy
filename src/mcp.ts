@@ -23,7 +23,8 @@ import {
   workspaceSearchSchema
 } from "./mcp-contract.js";
 export { MCP_TOOL_NAMES } from "./mcp-contract.js";
-import { argumentError, json, toolError } from "./mcp-results.js";
+import { readResult } from "./mcp-read.js";
+import { argumentError, json, searchResult, toolError } from "./mcp-results.js";
 import {
   createSourceRuntime,
   errorDetails,
@@ -234,7 +235,7 @@ export async function createMcpServer(options: ServeOptions): Promise<Server> {
       if (request.params.name === SEARCH_CONCEPTS_TOOL) {
         if (!search) return bundleUnavailable();
         const parsed = searchSchema.parse(args);
-        return json(search.search(parsed.query, parsed), maxResultChars);
+        return searchResult(search.search(parsed.query, parsed), maxResultChars);
       }
       if (request.params.name === READ_CONCEPT_TOOL) {
         if (!search) return bundleUnavailable();
@@ -245,14 +246,12 @@ export async function createMcpServer(options: ServeOptions): Promise<Server> {
             { code: "unknown_concept", message: `No concept found for ${parsed.id}` },
             maxResultChars
           );
-        const max = parsed.max_chars ?? maxResultChars;
-        return json(
+        return readResult(
+          parsed,
           {
-            frontmatter: concept.frontmatter,
-            markdown_body: concept.body.slice(0, max),
-            outbound_links: search.graph.outbound.get(concept.id) ?? [],
-            backlinks: search.graph.backlinks.get(concept.id) ?? [],
-            source_resource: concept.resource
+            concept,
+            search,
+            bundleIdentity: options.source?.name ?? options.bundleDir
           },
           maxResultChars
         );
@@ -585,23 +584,22 @@ export async function createWorkspaceMcpServer(options: WorkspaceServeOptions): 
 
       if (request.params.name === SEARCH_CONCEPTS_TOOL) {
         const parsed = workspaceSearchSchema.parse(args);
-        return json(workspace.search(parsed.query, parsed), maxResultChars);
+        return searchResult(workspace.search(parsed.query, parsed), maxResultChars);
       }
       if (request.params.name === READ_CONCEPT_TOOL) {
         const parsed = workspaceReadSchema.parse(args);
         const { source, concept } = workspace.getConcept(parsed);
-        const max = parsed.max_chars ?? maxResultChars;
-        return json(
+        return readResult(
+          parsed,
           {
-            sourceName: source.record.name,
-            sourceKind: source.record.manifest.kind,
-            seedUrl: source.record.manifest.source.seedUrl,
-            ref: `${source.record.name}:${concept.id}`,
-            frontmatter: concept.frontmatter,
-            markdown_body: concept.body.slice(0, max),
-            outbound_links: source.search!.graph.outbound.get(concept.id) ?? [],
-            backlinks: source.search!.graph.backlinks.get(concept.id) ?? [],
-            source_resource: concept.resource
+            concept,
+            search: source.search!,
+            bundleIdentity: "workspace",
+            workspaceSource: {
+              name: source.record.name,
+              kind: source.record.manifest.kind,
+              seedUrl: source.record.manifest.source.seedUrl
+            }
           },
           maxResultChars
         );

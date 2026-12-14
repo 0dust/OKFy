@@ -264,6 +264,14 @@ describe("MCP server", () => {
         required: ["query"]
       }
     );
+    expect(listed.tools.find((tool) => tool.name === "read_concept")?.inputSchema).toMatchObject({
+      properties: {
+        section_id: { type: "string" },
+        cursor: { type: "string" },
+        max_chars: { type: "integer", minimum: 1 }
+      },
+      required: ["id"]
+    });
     expect(listed.tools.find((tool) => tool.name === "get_neighbors")?.inputSchema).toMatchObject({
       properties: { depth: { type: "integer", minimum: 1, maximum: 2 } },
       required: ["id"]
@@ -1542,6 +1550,136 @@ describe("MCP source runtime", () => {
     expect(runtime.inFlightRefresh).toBeUndefined();
     expect(runtime.lastRefreshError).toMatchObject({
       message: "refresh failed synchronously"
+    });
+  });
+
+  it("binds workspace selectors to source and body across reloads and refresh failures", async () => {
+    const root = await tempRoot();
+    const original = path.join(root, "original");
+    const cachedCopy = path.join(root, "cached-copy");
+    const changed = path.join(root, "changed");
+    const companion = path.join(root, "companion");
+    const topic = {
+      title: "Widget Guide",
+      type: "Guide",
+      description: "Install widgets",
+      body: "## Widget configuration\n\nUse the original widget launcher for local testing."
+    };
+    await Promise.all([
+      writeSingleConceptBundle(original, topic),
+      writeSingleConceptBundle(cachedCopy, topic),
+      writeSingleConceptBundle(companion, topic),
+      writeSingleConceptBundle(changed, {
+        ...topic,
+        body: topic.body.replace("original", "new")
+      })
+    ]);
+
+    let pendingBundle: string | undefined;
+    const server = await createWorkspaceMcpServer({
+      sources: [
+        {
+          record: sourceRecord("widget", original, sourceState()),
+          refresh: {
+            mode: "blocking",
+            getFreshness: () => ({
+              freshnessStatus: pendingBundle ? "stale" : "fresh"
+            }),
+            refreshIfNeeded: () => ({ bundleDir: pendingBundle })
+          }
+        },
+        { record: sourceRecord("companion", companion, sourceState()) }
+      ]
+    });
+    const call = handler(server, "tools/call");
+    const search = async () => {
+      const result = await call({
+        method: "tools/call",
+        params: {
+          name: "search_concepts",
+          arguments: {
+            query: "widget launcher",
+            source: "widget",
+            type: "Guide",
+            tags: ["mcp"]
+          }
+        }
+      });
+      return (
+        parseText(result) as Array<{
+          id: string;
+          sourceName: string;
+          section: { id: string; breadcrumb: string[] };
+        }>
+      )[0]!;
+    };
+    const hit = await search();
+    expect(hit).toMatchObject({
+      id: "concept",
+      sourceName: "widget",
+      section: { id: expect.any(String) }
+    });
+    const args = {
+      id: hit.id,
+      source: hit.sourceName,
+      section_id: hit.section.id
+    };
+    const read = async (overrides: Record<string, unknown> = {}) => {
+      const result = await call({
+        method: "tools/call",
+        params: { name: "read_concept", arguments: { ...args, ...overrides } }
+      });
+      expect(result.structuredContent).toEqual(parseText(result));
+      return result.structuredContent;
+    };
+
+    expect(await read({ source: undefined })).toMatchObject({
+      error: { code: "ambiguous_concept" }
+    });
+    expect(await read({ source: "companion" })).toMatchObject({
+      error: { code: "stale_section" }
+    });
+    expect(await read({ source: "absent" })).toMatchObject({
+      error: { code: "unknown_source" }
+    });
+    expect(await read({ section_id: "" })).toMatchObject({
+      error: { code: "stale_section" }
+    });
+
+    const first = await read({ max_chars: 17 });
+    expect(first).toMatchObject({
+      partial: true,
+      next_cursor: expect.any(String)
+    });
+    const cursor = first?.next_cursor;
+    expect(await read({ source: "companion", section_id: undefined, cursor })).toMatchObject({
+      error: { code: "invalid_cursor" }
+    });
+
+    pendingBundle = cachedCopy;
+    expect(await read()).toMatchObject({
+      markdown_body: expect.stringContaining("original widget launcher"),
+      breadcrumb: hit.section.breadcrumb,
+      source_resource: "https://docs.example.com/concept"
+    });
+    expect(await read({ cursor })).toMatchObject({
+      markdown_body: expect.stringContaining("launcher")
+    });
+
+    pendingBundle = path.join(root, "missing");
+    expect(await read()).toMatchObject({
+      markdown_body: expect.stringContaining("original widget launcher")
+    });
+
+    pendingBundle = changed;
+    expect(await read()).toMatchObject({ error: { code: "stale_section" } });
+    const freshHit = await search();
+    expect(freshHit.section.id).not.toBe(hit.section.id);
+    expect(await read({ section_id: freshHit.section.id, cursor })).toMatchObject({
+      error: { code: "invalid_cursor" }
+    });
+    expect(await read({ section_id: freshHit.section.id })).toMatchObject({
+      markdown_body: expect.stringContaining("new widget launcher")
     });
   });
 

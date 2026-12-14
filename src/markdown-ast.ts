@@ -18,19 +18,21 @@ import type {
   SourceRange
 } from "./types.js";
 
-type AstNode = {
+export type AstNode = {
   type: string;
   value?: string;
   url?: string;
   identifier?: string;
   depth?: number;
-  name?: string;
+  lang?: string | null;
+  meta?: string | null;
+  name?: string | null;
   attributes?: Array<{
     type: string;
     name?: string;
     value?: unknown;
   }>;
-  data?: { alias?: string };
+  data?: { alias?: string; estree?: { body?: unknown[] } };
   children?: AstNode[];
   position?: {
     start?: { offset?: number };
@@ -820,9 +822,13 @@ function collectionResult(context: MarkdownCollectionContext): ParsedMarkdown {
   };
 }
 
+export function parseMarkdownTree(source: string, mdx = false): AstNode {
+  return (mdx ? mdxParser : markdownParser).parse(source) as AstNode;
+}
+
 export function parseMarkdown(markdown: string, options: { mdx?: boolean } = {}): ParsedMarkdown {
   const source = markdown.startsWith("\uFEFF") ? markdown.slice(1) : markdown;
-  const tree = (options.mdx ? mdxParser : markdownParser).parse(source) as AstNode;
+  const tree = parseMarkdownTree(source, options.mdx);
   const context = createCollectionContext(source, tree);
   collectStructuralMetadata(context);
   collectContentMetadata(context);

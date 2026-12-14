@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import GithubSlugger from "github-slugger";
+import { isMdxBody } from "./body-dialect.js";
 import { hasFrontmatter, parseFrontmatter, type ParsedFrontmatter } from "./frontmatter.js";
 import { buildGraph, buildGraphFromSemantics } from "./graph.js";
 import {
@@ -151,7 +152,7 @@ function conceptSourcePath(concept: Concept): string {
 
 function semanticDocument(concept: Concept): NormalizedDocument {
   const sourcePath = conceptSourcePath(concept);
-  const parsed = parseMarkdown(concept.body, { mdx: /\.mdx$/i.test(sourcePath) });
+  const parsed = parseMarkdown(concept.body, { mdx: isMdxBody(concept) });
   return {
     sourceId: sourcePath,
     sourcePath,

@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { crawlWebsite } from "../src/crawler.js";
 import { runImportCommand } from "../src/cli-content-actions.js";
 import { importLocal } from "../src/importer.js";
+import { readBundle } from "../src/reader.js";
+import { BundleSearch } from "../src/search.js";
 import { matchesPattern } from "../src/util/match.js";
 import { validateBundle } from "../src/validate.js";
 import { resolveVaultDocuments } from "../src/vault-index.js";
@@ -129,6 +131,74 @@ describe("importLocal filters", () => {
       })
     ).rejects.toThrow("Malformed YAML frontmatter.");
     await expect(fs.stat(outDir)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+});
+
+describe("importLocal projected MDX", () => {
+  it("keeps source pointers and static summaries after a deterministic cold reload", async () => {
+    const root = await tempOut();
+    const inputPath = path.join(root, "vault");
+    await writeVault(inputPath, {
+      "stub.mdx": [
+        "---",
+        "title: MDX Guide",
+        "source: app/guides/mdx",
+        "---",
+        "",
+        "{/* Do not edit this editorial backfill. */}"
+      ].join("\n"),
+      "booking.mdx": [
+        'import { Aside } from "./missing.mjs"',
+        "",
+        "# Booking",
+        "",
+        '<Aside type="caution">',
+        "",
+        "Use the booking ID when you contact support.",
+        "",
+        "</Aside>"
+      ].join("\n"),
+      "described.mdx": [
+        "---",
+        "title: Booking Reference",
+        'description: "Look up [booking IDs](./booking.mdx) <widget> &copy;."',
+        "---",
+        "",
+        "An unrelated introductory paragraph."
+      ].join("\n"),
+      "normal.md": "---\nx-okfy-mdx: 1\n---\n# Ordinary Markdown"
+    });
+    const options = { inputPath, sourceName: "Guides", timestamp: "2026-06-14T00:00:00.000Z" };
+    const outDir = path.join(root, "bundle");
+    const first = await importLocal({ ...options, outDir });
+    const secondDir = path.join(root, "second-bundle");
+    await importLocal({ ...options, outDir: secondDir });
+    expect(await readTree(secondDir)).toEqual(await readTree(outDir));
+    expect(first.diagnostics).toEqual([
+      expect.objectContaining({ code: "unresolved_mdx", sourcePath: "stub.mdx" })
+    ]);
+
+    await fs.rename(inputPath, path.join(root, "offline-sources"));
+    const concepts = await readBundle(outDir);
+    expect(concepts.get("stub")).toMatchObject({
+      body: "# MDX Guide",
+      description: "Generated OKF concept.",
+      resource: "stub.mdx",
+      frontmatter: { source: "app/guides/mdx", "x-okfy-mdx": 1 }
+    });
+    expect(concepts.get("normal")?.frontmatter).not.toHaveProperty("x-okfy-mdx");
+    expect(concepts.get("booking")?.description).toContain("Use the booking ID");
+    expect(concepts.get("booking")?.description).not.toMatch(/import|<Aside/);
+    expect(concepts.get("described")?.description).toBe(
+      "Look up [booking IDs](./booking.mdx) <widget> &copy;."
+    );
+    const index = await fs.readFile(path.join(outDir, "index.md"), "utf8");
+    expect(index).toContain("Use the booking ID");
+    expect(index).not.toContain("An unrelated introductory paragraph");
+    expect(index).not.toContain("](./booking.mdx)");
+    expect(index).not.toContain("<widget>");
+    expect(index).not.toMatch(/import|editorial backfill/);
+    expect(new BundleSearch(concepts).search("editorial backfill")).toEqual([]);
   });
 });
 

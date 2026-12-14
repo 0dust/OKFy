@@ -3,6 +3,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { packageVersion } from "./metadata.js";
 import { BundleSearch, type SearchResult } from "./search.js";
+import type { SectionRead } from "./sections.js";
 import {
   listSources,
   readSourceRecord,
@@ -255,7 +256,12 @@ export class WorkspaceSearch {
     return sources
       .flatMap((source) =>
         source.search
-          .search(query, { type: options.type, tags: options.tags, limit: Math.max(limit, 50) })
+          .search(query, {
+            type: options.type,
+            tags: options.tags,
+            limit: Math.max(limit, 50),
+            sourceName: source.record.name
+          })
           .map((result) => this.withSourceResult(source, result))
       )
       .sort(
@@ -268,7 +274,7 @@ export class WorkspaceSearch {
   }
 
   getConcept(input: { id: string; source?: string }): {
-    source: WorkspaceSearchSource;
+    source: LoadedWorkspaceSource;
     concept: Concept;
   } {
     const sources = input.source ? this.usableSources(input.source) : this.sourcesWithSearch();
@@ -294,6 +300,11 @@ export class WorkspaceSearch {
       );
     }
     return matches[0];
+  }
+
+  readSection(input: { id: string; sectionId: string; source?: string }): SectionRead | undefined {
+    const { source, concept } = this.getConcept(input);
+    return source.search.readSection(concept.id, input.sectionId, source.record.name);
   }
 
   listTypes(source?: string): Record<string, number> {

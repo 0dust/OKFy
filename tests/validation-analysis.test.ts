@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildBundleInspectorReport } from "../src/inspector.js";
 import { IMPORT_DIAGNOSTICS_FILE } from "../src/import-diagnostics.js";
-import { validateBundle } from "../src/validate.js";
+import { analyzeBundle, validateBundle } from "../src/validate.js";
 
 const tempDirs: string[] = [];
 const execFileAsync = promisify(execFile);
@@ -21,7 +21,7 @@ async function tempBundle(): Promise<string> {
 async function writeConcept(
   bundleDir: string,
   file: string,
-  options: { body: string; resource?: string; title?: string }
+  options: { body: string; resource?: string; title?: string; projectedMdx?: boolean }
 ): Promise<void> {
   const absolute = path.join(bundleDir, file);
   await fs.mkdir(path.dirname(absolute), { recursive: true });
@@ -34,6 +34,7 @@ async function writeConcept(
       `resource: ${JSON.stringify(options.resource ?? file)}`,
       "tags: []",
       'timestamp: "2026-06-14T00:00:00.000Z"',
+      ...(options.projectedMdx ? ["x-okfy-mdx: 1"] : []),
       "---",
       "",
       options.body
@@ -214,6 +215,24 @@ describe("bundle validation analysis", () => {
       rawTarget: "Target#Missing"
     });
     expect(replayed?.message).toContain("vault/\u009b31mtarget.md");
+  });
+
+  it("validates legacy MDX expressions and projected Markdown by their stored dialect", async () => {
+    const bundleDir = await tempBundle();
+    await writeConcept(bundleDir, "legacy.md", {
+      resource: "https://docs.example.com/legacy.mdx?ref=main",
+      body: '# Legacy\n\n{"[inert](./ghost.md)"}\n\n[Visible](./projected.md)'
+    });
+    await writeConcept(bundleDir, "projected.md", {
+      resource: "https://docs.example.com/projected.mdx?ref=main",
+      projectedMdx: true,
+      body: "# Projected\n\n<!-- okfy:variant 415049 -->\n\n[Visible](./legacy.md)"
+    });
+
+    const { validation, graph } = await analyzeBundle(bundleDir);
+    expect(validation).toMatchObject({ valid: true, issues: [] });
+    expect(graph.outbound.get("legacy")).toEqual(["projected"]);
+    expect(graph.outbound.get("projected")).toEqual(["legacy"]);
   });
 
   it("reports malformed MDX per concept without aborting validation or Inspector", async () => {

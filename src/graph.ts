@@ -1,12 +1,12 @@
+import { isMdxBody } from "./body-dialect.js";
 import { internalLinksFromSemantics } from "./internal-links.js";
 import { parseMarkdown } from "./markdown-ast.js";
 import type { Concept, KnowledgeGraph, SemanticLink } from "./types.js";
 
 export function extractInternalLinks(concept: Concept): string[] {
-  const sourcePath = concept.resource?.split(/[?#]/, 1)[0] ?? "";
   return internalLinksFromSemantics(
     concept.path,
-    parseMarkdown(concept.body, { mdx: /\.mdx$/i.test(sourcePath) }).semanticLinks
+    parseMarkdown(concept.body, { mdx: isMdxBody(concept) }).semanticLinks
   );
 }
 
