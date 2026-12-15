@@ -120,7 +120,7 @@ npx -y okfy-ai doctor stripe clerk --client codex
 npx -y okfy-ai serve stripe clerk --mcp --auto-refresh
 ```
 
-For project-local docs, import each Markdown folder into its own OKF bundle and serve the bundle paths together:
+For project-local docs, import each Markdown or MDX folder into its own OKF bundle and serve the bundle paths together:
 
 ```bash
 npx -y okfy-ai import ./docs/api --out ./okf/api-docs --source-name "API docs" --force
@@ -189,7 +189,7 @@ npx -y okfy-ai validate ./stripe-checkout-okf
 npx -y okfy-ai serve ./stripe-checkout-okf --mcp
 ```
 
-Local Markdown import still works too:
+Use the same import command for local Markdown and MDX.
 
 ```bash
 npx -y okfy-ai import ./docs --out ./docs-okf --source-name "Project docs" --force
@@ -198,6 +198,25 @@ npx -y okfy-ai serve ./docs-okf --mcp
 ```
 
 Direct bundle paths, including local bundle workspaces, do not use source auto-refresh. Use `add` plus `serve <source> --mcp --auto-refresh` when you want okfy to track freshness for a website source.
+
+## Read a Matching Section
+
+Search with the operation and variant you need. This example uses the result's concept and section IDs. In a workspace, also copy the hit's `sourceName` to `source`. Omit `source` for a single bundle.
+
+```text
+search_concepts({ "query": "install pnpm", "source": "api-docs" })
+read_concept({ "id": "<hit.id>", "source": "<hit.sourceName>", "section_id": "<hit.section.id>" })
+```
+
+When a hit returns `choices`, add the intended label to the query. For example, refine `install` to `install pnpm`. Ask which variant the user wants if their task leaves that open. For a hit without a section or choices, read the concept by `id`.
+
+Use `markdown_body` from the read result. A selected section includes a `breadcrumb`. If the read returns `partial: true`, repeat it with the same arguments and pass the returned `next_cursor` as `cursor`.
+
+```text
+read_concept({ "id": "<hit.id>", "source": "<hit.sourceName>", "section_id": "<hit.section.id>", "cursor": "<next_cursor>" })
+```
+
+Continue until the read is complete and append each `markdown_body` in order, without adding separators. If the server reports `stale_section` or `invalid_cursor` after a refresh, search again and begin a new read. Cite `source_resource` and name the breadcrumb when it helps the reader find the example. Section IDs and cursors are opaque.
 
 ## Claude Code
 
@@ -494,14 +513,14 @@ Troubleshooting:
 - Client cannot start process: use absolute `command` path, and set `OKFY_HOME` when using a non-default source cache.
 - `tools/list` empty: confirm `okfy serve` was started with `--mcp`.
 - Search returns weak matches: run `npx -y okfy-ai inspect <bundle>` for bundle paths or `npx -y okfy-ai check <source>` for registered sources.
-- Agent reads too much: ask it to call `search_concepts` first and `read_concept` with `max_chars`.
+- Agent reads too much: use the section returned by `search_concepts` and set `max_chars` on `read_concept` to limit the Markdown per response.
 - Already installed globally: use `"command": "okfy"` and args `["serve", "stripe", "--mcp", "--auto-refresh"]`.
 
 ## Available okfy MCP Tools
 
 ```text
 search_concepts(query, source?, type?, tags?, limit?)
-read_concept(id, source?, max_chars?)
+read_concept(id, source?, max_chars?, section_id?, cursor?)
 get_neighbors(id, source?, depth?)
 list_types(source?)
 list_tags(source?)
@@ -513,7 +532,7 @@ Recommended answering pattern:
 ```text
 1. Start with bundle_summary for scope, validation, and freshness metadata.
 2. Use search_concepts for discovery.
-3. Read only top matching concepts.
+3. Read the matching section when the search hit includes one.
 4. Use get_neighbors when relationship context matters.
 5. Cite source_resource from read_concept output.
 ```

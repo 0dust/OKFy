@@ -269,6 +269,8 @@ describe("public surface", () => {
     expect(skill).toContain("search_concepts");
     expect(skill).toContain("read_concept");
     expect(skill).toContain("get_neighbors");
+    expect(skill).toContain("`section.id` as `section_id`");
+    expect(skill).toContain("`next_cursor` as `cursor`");
     expect(skill).toContain("Use `source` filters");
     expect(skill).toContain("MCP tools are read-only");
     expect(skill).not.toContain("npx okfy ");
@@ -628,8 +630,12 @@ describe("public surface", () => {
     );
     expect(mcpDocs).toContain('args": ["-y", "okfy-ai", "serve", "./docs-okf", "--mcp"]');
     expect(mcpDocs).toContain("search_concepts(query, source?, type?, tags?, limit?)");
-    expect(mcpDocs).toContain("read_concept(id, source?, max_chars?)");
+    expect(mcpDocs).toContain("read_concept(id, source?, max_chars?, section_id?, cursor?)");
     expect(mcpDocs).toContain("get_neighbors(id, source?, depth?)");
+    expect(mcpDocs).toContain("## Read a Matching Section");
+    expect(mcpDocs).toContain('"source": "<hit.sourceName>"');
+    expect(mcpDocs).toContain('"section_id": "<hit.section.id>"');
+    expect(mcpDocs).toContain('"cursor": "<next_cursor>"');
     expect(examplesReadme).toContain("Preview what your agent will know");
     expect(examplesReadme).toContain(
       "npx -y okfy-ai activate examples/bundles/stripe-checkout-small --client codex --out stripe-activation"

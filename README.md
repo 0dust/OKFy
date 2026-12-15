@@ -36,7 +36,7 @@
 
 Agents often receive too much documentation at once or depend on retrieval that a team cannot inspect and version.
 
-OKFy turns documentation websites and Markdown folders into [Open Knowledge Format](https://github.com/GoogleCloudPlatform/knowledge-catalog/tree/main/okf) v0.1-conformant bundles: typed, linked Markdown that you can inspect and Git can diff. Its local MCP server lets Claude, Codex, Cursor, and other agents search the bundle, read only the relevant concepts, follow relationships, and return the original source references.
+OKFy turns documentation websites and Markdown folders into [Open Knowledge Format](https://github.com/GoogleCloudPlatform/knowledge-catalog/tree/main/okf) v0.1-conformant bundles: typed, linked Markdown that you can inspect and Git can diff. Its local MCP server lets Claude, Codex, Cursor, and other agents search the bundle, read the matching sections or concepts, follow relationships, and return the original source references.
 
 ![okfy terminal demo](assets/demo.gif)
 
@@ -63,7 +63,7 @@ The agent follows a small, inspectable retrieval path:
 ```text
 question
   -> search_concepts: find relevant pages
-  -> read_concept: read only the strongest matches
+  -> read_concept: read the selected section or concept
   -> get_neighbors: follow related documentation when needed
   -> answer with original source references
 ```
@@ -224,12 +224,18 @@ npx -y okfy-ai validate ./stripe-checkout-okf
 npx -y okfy-ai inspect ./stripe-checkout-okf
 ```
 
-Local Markdown:
+Local Markdown and MDX:
 
 ```bash
 npx -y okfy-ai import ./docs --out ./docs-okf --source-name "Project docs"
 npx -y okfy-ai validate ./docs-okf
 ```
+
+### Import MDX
+
+The local import command converts `.mdx` files to readable Markdown offline. It preserves labeled Starlight and Docusaurus tabs, Mintlify `Tab` and `CodeGroup` alternatives, `Aside` and `Callout` content, `Steps` and `Step` instructions, and Next.js `AppOnly` and `PagesOnly` branches. Code examples stay literal.
+
+Import skips module declarations and author comments. It keeps readable content and warns where an unresolved component or expression may have hidden part of the page. Use the original source to check content that requires a site build. For existing MDX bundles, rerun the import from the original files, then restart the MCP client with the new bundle.
 
 ### Import Obsidian Vaults
 
@@ -282,11 +288,13 @@ Add `--force` only when you explicitly intend to replace an existing non-empty o
 | Tool              | Purpose                                                          |
 | ----------------- | ---------------------------------------------------------------- |
 | `bundle_summary`  | Report bundle or workspace validity, size, and source freshness. |
-| `search_concepts` | Find concept previews by query, source, type, or tags.           |
-| `read_concept`    | Read a concept body, metadata, links, backlinks, and source.     |
+| `search_concepts` | Find concept previews and matching sections by query or filter.  |
+| `read_concept`    | Read a concept or selected section with its original source.     |
 | `get_neighbors`   | Traverse outbound links and backlinks around a concept.          |
 | `list_types`      | List concept types and counts.                                   |
 | `list_tags`       | List tags and counts.                                            |
+
+When a hit has a `section`, pass its `section.id` as `section_id` to `read_concept`. For a workspace hit, use its `sourceName` as `source`. If search returns `choices`, refine the query with a choice label. If a read returns `partial: true`, repeat the read with `next_cursor` as `cursor`. Cite the returned `source_resource` and use the breadcrumb to identify the section. See the [section retrieval workflow](docs/mcp-clients.md#read-a-matching-section) for examples.
 
 The MCP server exposes read-only tools. Auto-refresh is server-side source maintenance, not an agent-callable write tool.
 
@@ -380,7 +388,7 @@ okfy demo
 
 ## Current Limits
 
-- One source page or file becomes one concept; heading-based splitting is not implemented.
+- One source page or file becomes one concept. Search selects sections within that concept.
 - HTML cleanup quality varies by documentation site.
 - Website registration is the auto-refresh path; local imports are explicit snapshots.
 - MCP support is stdio-first.

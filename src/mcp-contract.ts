@@ -34,6 +34,8 @@ export const searchSchema = z.object({
 });
 export const readSchema = z.object({
   id: z.string(),
+  section_id: z.string().optional(),
+  cursor: z.string().optional(),
   max_chars: z.number().int().positive().optional()
 });
 export const neighborsSchema = z.object({
@@ -90,7 +92,21 @@ const searchInputSchema = {
 
 const readInputSchema = {
   type: "object",
-  properties: { id: stringInputProperty, max_chars: maxCharsInputProperty },
+  properties: {
+    id: stringInputProperty,
+    section_id: {
+      type: "string",
+      description: "Section ID returned by search_concepts."
+    },
+    cursor: {
+      type: "string",
+      description: "The previous next_cursor for this same read."
+    },
+    max_chars: {
+      ...maxCharsInputProperty,
+      description: "Maximum body characters per response."
+    }
+  },
   required: ["id"]
 } satisfies ToolInputSchema;
 
@@ -133,12 +149,14 @@ export function mcpToolDefinitions(mode: "bundle" | "workspace"): ToolDefinition
     return [
       {
         name: SEARCH_CONCEPTS_TOOL,
-        description: "Search OKF concepts by query, type, and tags.",
+        description:
+          "Search OKF concepts and find matching sections or choices by query, type, and tags.",
         inputSchema: searchInputSchema
       },
       {
         name: READ_CONCEPT_TOOL,
-        description: "Read one OKF concept by id or path.",
+        description:
+          "Read an OKF concept by id or path, or pass a section_id from search. Continue with next_cursor.",
         inputSchema: readInputSchema
       },
       {
@@ -167,13 +185,14 @@ export function mcpToolDefinitions(mode: "bundle" | "workspace"): ToolDefinition
   return [
     {
       name: SEARCH_CONCEPTS_TOOL,
-      description: "Search workspace OKF concepts by query, source, type, and tags.",
+      description:
+        "Search workspace OKF concepts and find matching sections or choices by query, source, type, and tags.",
       inputSchema: workspaceSearchInputSchema
     },
     {
       name: READ_CONCEPT_TOOL,
       description:
-        "Read one workspace OKF concept by source and id. Id-only reads work when the id is unique.",
+        "Read a workspace concept or section by source and id. A unique id works without source. Continue with next_cursor.",
       inputSchema: workspaceReadInputSchema
     },
     {

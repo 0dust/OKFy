@@ -122,13 +122,15 @@ npx -y okfy-ai crawl https://docs.stripe.com/checkout --out ./stripe-checkout-ok
 npx -y okfy-ai validate ./stripe-checkout-okf
 ```
 
-Local Markdown:
+Local Markdown and MDX:
 
 ```bash
 npx -y okfy-ai import ./docs --out ./docs-okf --source-name "Project docs"
 npx -y okfy-ai validate ./docs-okf
 npx -y okfy-ai serve ./docs-okf --mcp
 ```
+
+Local import converts static MDX to Markdown offline, preserving labeled tabs, code groups, callouts, steps, and router branches. Import warnings flag content that could not be resolved. Reimport the original files to update an older MDX bundle.
 
 ### Import Obsidian Vaults
 
@@ -171,6 +173,8 @@ MCP clients start `serve --mcp` as a subprocess; do not run it as a normal inter
 Add `--force` only when you explicitly intend to replace an existing non-empty output bundle.
 
 ## MCP Tools
+
+When search returns a `section`, pass `section.id` as `section_id` to `read_concept`. Refine the query when search offers `choices`. If a read is partial, repeat it with `next_cursor` as `cursor`. See the [MCP client guide](https://github.com/0dust/OKFy/blob/main/docs/mcp-clients.md#read-a-matching-section) for workspace reads and continuation.
 
 - `bundle_summary`: validity, size, and source freshness.
 - `search_concepts`: concept previews by query, source, type, or tags.

@@ -1,6 +1,7 @@
 import * as cheerio from "cheerio";
 import TurndownService from "turndown";
 import { parseMarkdown } from "./markdown-ast.js";
+import { projectMdx } from "./mdx.js";
 import type { DocumentDiagnostic, NormalizedDocument, RawDocument } from "./types.js";
 
 const turndown = new TurndownService({
@@ -114,11 +115,14 @@ export function normalizeDocument(raw: RawDocument): NormalizedDocument {
     markdown = `# ${title}\n\n\`\`\`text\n${raw.raw.trim()}\n\`\`\``;
   }
 
-  markdown = markdown.replace(/\r\n/g, "\n");
   const sourceId = raw.url ?? raw.filePath ?? raw.sourceId;
-  const parsed = parseMarkdown(markdown, { mdx: raw.contentType === "mdx" });
+  const sourcePath = raw.filePath ?? sourceId;
+  const projected = raw.contentType === "mdx" ? projectMdx(markdown, sourcePath) : undefined;
+  const parsed = parseMarkdown(projected?.markdown ?? markdown.replace(/\r\n/g, "\n"));
   markdown = parsed.content;
-  title = (parsed.properties?.title ?? titleFromMarkdown(parsed.rootHeadingTitle, plainTitle(title)))
+  title = (
+    parsed.properties?.title ?? titleFromMarkdown(parsed.rootHeadingTitle, plainTitle(title))
+  )
     .replace(/\s+/g, " ")
     .trim();
   const headings = parsed.headings.map(({ depth, text, slug }) => ({ depth, text, slug }));
@@ -130,25 +134,38 @@ export function normalizeDocument(raw: RawDocument): NormalizedDocument {
     ...inferredTags
   ]);
 
+  const diagnostics = [...parsed.invalidFrontmatterProperties]
+    .sort()
+    .map((property) => invalidFrontmatterDiagnostic(sourcePath, property));
+  if (projected) {
+    if (!markdown && typeof parsed.properties?.data.source === "string") {
+      projected.warnings.push("The MDX document points to source content without a visible body.");
+    }
+    if (projected.warnings.length) {
+      diagnostics.push({
+        severity: "warning",
+        code: "unresolved_mdx",
+        message: projected.warnings.join(" "),
+        sourcePath,
+        rawTarget: sourcePath
+      });
+    }
+  }
+
   return {
     sourceId,
     title,
     markdown,
     resource: raw.url,
     sourcePath: raw.filePath,
+    ...(projected ? { projectedMdx: true } : {}),
     headings,
     links,
     tags,
     type: parsed.properties?.type ?? inferType(title, sourceId, markdown),
     ...(parsed.properties ? { properties: parsed.properties } : {}),
     ...(parsed.properties?.aliases.length ? { aliases: parsed.properties.aliases } : {}),
-    ...(parsed.invalidFrontmatterProperties.length
-      ? {
-          diagnostics: [...parsed.invalidFrontmatterProperties]
-            .sort()
-            .map((property) => invalidFrontmatterDiagnostic(raw.filePath ?? sourceId, property))
-        }
-      : {}),
+    ...(diagnostics.length ? { diagnostics } : {}),
     ...(parsed.semanticLinks.length ? { semanticLinks: parsed.semanticLinks } : {}),
     ...(parsed.blockIds.length ? { blockIds: parsed.blockIds } : {}),
     ...(parsed.inlineTags.length ? { inlineTags: parsed.inlineTags } : {})

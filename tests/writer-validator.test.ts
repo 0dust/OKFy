@@ -8,7 +8,7 @@ import { IMPORT_DIAGNOSTICS_FILE } from "../src/import-diagnostics.js";
 import { parseMarkdown } from "../src/markdown-ast.js";
 import { normalizeDocument } from "../src/normalize.js";
 import { readBundle } from "../src/reader.js";
-import { validateBundle } from "../src/validate.js";
+import { analyzeBundle, validateBundle } from "../src/validate.js";
 import { resolveVaultDocuments } from "../src/vault-index.js";
 import { assertSafeForceOutDir, writeOkfBundle } from "../src/writer.js";
 import type { Concept, NormalizedDocument, RawDocument } from "../src/types.js";
@@ -89,7 +89,7 @@ describe("writer and validator", () => {
 
     const concepts = await readBundle(outDir);
     const renderedSource = concepts.get("source")!;
-    const parsed = parseMarkdown(renderedSource.body, { mdx: variant.contentType === "mdx" });
+    const parsed = parseMarkdown(renderedSource.body);
     expect(parsed.markdownLinks.map((link) => link.text)).toEqual([...aliases, embedAlias]);
     expect(parsed.semanticLinks).toHaveLength(aliases.length + 1);
     expect(buildGraph(concepts).outbound.get("source")).toEqual(["target"]);
@@ -126,7 +126,7 @@ describe("writer and validator", () => {
 
     const concepts = await readBundle(outDir);
     const renderedSource = concepts.get("source")!;
-    const parsed = parseMarkdown(renderedSource.body, { mdx: variant.contentType === "mdx" });
+    const parsed = parseMarkdown(renderedSource.body);
     expect(renderedSource.title).toBe(title);
     expect(parsed.headings[0]?.text).toBe(title);
     expect(parsed.semanticLinks).toEqual([]);
@@ -953,6 +953,94 @@ describe("writer and validator", () => {
     expect(concepts.get("source")?.body).toBe(expectedBody);
     const graph = buildGraph(concepts);
     expect(graph.outbound.get("source")).toEqual(["target"]);
+  });
+
+  it("keeps MDX links and heading fragments usable after renamed files reload", async () => {
+    const root = await tempOut();
+    const input = path.join(root, "vault");
+    const outDir = path.join(root, "bundle");
+    await fs.mkdir(input);
+    await fs.writeFile(
+      path.join(input, "Source.mdx"),
+      [
+        "# Source",
+        "",
+        '<Aside type="tip">',
+        "",
+        "[First](./Index.mdx#setup) [Second](./Index.mdx#setup-1) [Block](./Index.mdx#anchor)",
+        "",
+        "[[Index.mdx#Missing]]",
+        "",
+        "</Aside>"
+      ].join("\n"),
+      "utf8"
+    );
+    await fs.writeFile(
+      path.join(input, "Index.mdx"),
+      [
+        "---",
+        "title: Setup",
+        "---",
+        "",
+        "Shared instructions. ^anchor",
+        "",
+        "## Setup",
+        "",
+        "First.",
+        "",
+        "## Setup",
+        "",
+        "[Within the second section](#setup-1)"
+      ].join("\n"),
+      "utf8"
+    );
+
+    await fs.writeFile(
+      path.join(input, "Plain.md"),
+      "# Plain\n\n[Guide setup](./Index.mdx#setup-1)\n",
+      "utf8"
+    );
+
+    const imported = await importLocal({
+      inputPath: input,
+      outDir,
+      timestamp: "2026-06-14T00:00:00.000Z"
+    });
+    await fs.rename(input, path.join(root, "offline-sources"));
+    const concepts = await readBundle(outDir);
+    const source = concepts.get("source")!;
+    const target = concepts.get("home")!;
+    expect(source.resource).toEqual("Source.mdx");
+    expect(target.resource).toEqual("Index.mdx");
+    expect(parseMarkdown(source.body).markdownLinks).toEqual([
+      { href: "./home.md#setup-1", text: "First" },
+      { href: "./home.md#setup-2", text: "Second" },
+      { href: "./home.md#anchor", text: "Block" },
+      { href: "./home.md#missing", text: "Missing" }
+    ]);
+    const parsedTarget = parseMarkdown(target.body);
+    expect(parsedTarget.markdownLinks).toEqual([
+      { href: "#setup-2", text: "Within the second section" }
+    ]);
+    expect(parsedTarget.headings.map((heading) => heading.slug)).toEqual([
+      "setup",
+      "setup-1",
+      "setup-2"
+    ]);
+    expect(parsedTarget.htmlAnchors.map((anchor) => anchor.id)).toEqual(["anchor"]);
+
+    const { graph, validation } = await analyzeBundle(outDir);
+    expect(graph.outbound).toEqual(buildGraph(concepts).outbound);
+    expect(graph.outbound.get("source")).toEqual(["home"]);
+    expect(graph.outbound.get("home")).toEqual([]);
+    expect(graph.backlinks.get("home")).toEqual(["plain", "source"]);
+    expect(parseMarkdown(concepts.get("plain")!.body).markdownLinks).toEqual([
+      { href: "./home.md#setup-2", text: "Guide setup" }
+    ]);
+    expect(validation.valid).toEqual(true);
+    expect(validation.issues).toEqual(
+      imported.diagnostics.map(({ sourcePath, ...item }) => ({ ...item, path: sourcePath }))
+    );
   });
 
   it("keeps links inside MDX expressions out of graph edges", () => {

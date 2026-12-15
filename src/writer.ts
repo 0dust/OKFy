@@ -3,13 +3,14 @@ import os from "node:os";
 import path from "node:path";
 import GithubSlugger from "github-slugger";
 import { dump } from "js-yaml";
+import { isMdxResource, PROJECTED_MDX_KEY, PROJECTED_MDX_VERSION } from "./body-dialect.js";
 import { needsGeneratedTitle, slugGeneratedTitle } from "./markdown-title.js";
 import {
   IMPORT_DIAGNOSTICS_FILE,
   serializeImportDiagnostics,
   type PersistedImportDiagnostic
 } from "./import-diagnostics.js";
-import { parseMarkdown } from "./markdown-ast.js";
+import { parseMarkdown, parseMarkdownTree, type AstNode } from "./markdown-ast.js";
 import { isReservedOkfPath } from "./okf.js";
 import {
   fragmentIndexContains,
@@ -56,7 +57,8 @@ const OWNED_FRONTMATTER_KEYS = new Set([
   "resource",
   "tags",
   "aliases",
-  "timestamp"
+  "timestamp",
+  PROJECTED_MDX_KEY
 ]);
 
 const UNSAFE_PROPERTY_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -121,8 +123,7 @@ function yamlProperty(key: string, value: unknown): string {
   ).trimEnd();
 }
 
-function frontmatter(doc: NormalizedDocument, timestamp: string): string {
-  const description = doc.properties?.description ?? descriptionFromMarkdown(doc.markdown);
+function frontmatter(doc: NormalizedDocument, timestamp: string, description: string): string {
   const lines: string[] = [
     "---",
     `type: ${yamlScalar(doc.type)}`,
@@ -134,7 +135,8 @@ function frontmatter(doc: NormalizedDocument, timestamp: string): string {
     ...(doc.aliases?.length
       ? ["aliases:", ...doc.aliases.map((alias) => `  - ${yamlScalar(alias)}`)]
       : []),
-    `timestamp: ${yamlScalar(timestamp)}`
+    `timestamp: ${yamlScalar(timestamp)}`,
+    ...(doc.projectedMdx ? [`${PROJECTED_MDX_KEY}: ${PROJECTED_MDX_VERSION}`] : [])
   ];
 
   for (const key of Object.keys(doc.properties?.data ?? {}).sort()) {
@@ -148,6 +150,33 @@ function frontmatter(doc: NormalizedDocument, timestamp: string): string {
 
 function markdownPlainText(value: string): string {
   return value.replace(/[\x21-\x2C\x2E-\x2F\x3A-\x40\x5B-\x60\x7B-\x7E]/g, "\\$&");
+}
+
+function visibleInlineText(node: AstNode): string {
+  if (node.type === "text" || node.type === "inlineCode") return node.value ?? "";
+  if (node.type === "break") return " ";
+  return (node.children ?? []).map(visibleInlineText).join("");
+}
+
+function visibleProse(node: AstNode): string[] {
+  if (node.type === "paragraph") return [visibleInlineText(node)];
+  if (node.type === "heading" || node.type === "code" || node.type === "table") return [];
+  const children = node.children ?? [];
+  return children.flatMap((child, index) => {
+    const previous = children[index - 1];
+    const isVariantLabel =
+      child.type === "paragraph" &&
+      child.children?.length === 1 &&
+      child.children[0]?.type === "strong" &&
+      previous?.type === "html" &&
+      /^<!-- okfy:variant (?:[0-9a-f]{2})+ -->$/.test(previous.value?.trim() ?? "");
+    return isVariantLabel ? [] : visibleProse(child);
+  });
+}
+
+function projectedDescription(markdown: string): string {
+  const prose = visibleProse(parseMarkdownTree(markdown)).join(" ").replace(/\s+/g, " ").trim();
+  return Array.from(prose).slice(0, 180).join("") || "Generated OKF concept.";
 }
 
 function withTitle(title: string, markdown: string): string {
@@ -227,11 +256,61 @@ function applyEdits(markdown: string, editMap: Map<string, TextEdit>): string {
   return rendered.join("");
 }
 
+function decodeMarkdownDestination(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+function rewriteLocalMdxDestination(
+  doc: NormalizedDocument,
+  href: string,
+  sourceToOutput: Map<string, string>,
+  sourceToHeadingFragments: Map<string, HeadingFragments>
+): string | undefined {
+  if (
+    !doc.sourcePath ||
+    !doc.outputPath ||
+    doc.resource ||
+    /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(href)
+  ) {
+    return undefined;
+  }
+  const hash = href.indexOf("#");
+  const location = hash < 0 ? href : href.slice(0, hash);
+  const suffix = hash < 0 ? "" : href.slice(hash);
+  const localPath = location
+    ? path.posix.normalize(
+        location.startsWith("/")
+          ? location.slice(1)
+          : path.posix.join(path.posix.dirname(doc.sourcePath), location)
+      )
+    : sourceKey(doc);
+  const targetKey = sourceToOutput.has(localPath)
+    ? localPath
+    : path.posix.normalize(decodeMarkdownDestination(localPath));
+  const headings = sourceToHeadingFragments.get(targetKey);
+  const target = sourceToOutput.get(targetKey);
+  if (!target || (!doc.projectedMdx && !headings?.projectedMdx)) return undefined;
+
+  const requested = decodeMarkdownDestination(suffix.slice(1)).normalize("NFC");
+  const emitted = headings?.bySlug.get(requested);
+  const fragment =
+    emitted && emitted !== requested ? `#${encodeMarkdownFragment(emitted)}` : suffix;
+  return `${location ? relativeMarkdownLink(doc.outputPath, target) : ""}${fragment}`;
+}
+
 function rewriteMarkdownDestination(
   doc: NormalizedDocument,
   href: string,
-  sourceToOutput: Map<string, string>
+  sourceToOutput: Map<string, string>,
+  sourceToHeadingFragments: Map<string, HeadingFragments>
 ): string | undefined {
+  const localMdx = rewriteLocalMdxDestination(doc, href, sourceToOutput, sourceToHeadingFragments);
+  if (localMdx !== undefined) return localMdx;
+
   if (/^(https?:)?\/\//.test(href)) {
     try {
       const target = sourceToOutput.get(canonicalizeUrl(href));
@@ -263,7 +342,11 @@ function rewriteMarkdownDestination(
   return undefined;
 }
 
-type HeadingFragments = Map<string, string>;
+type HeadingFragments = {
+  projectedMdx?: boolean;
+  byReference: Map<string, string>;
+  bySlug: Map<string, string>;
+};
 type PendingImportDiagnostic = Omit<
   PersistedImportDiagnostic,
   "baselineLinkCount" | "targetFragmentPresent"
@@ -271,23 +354,26 @@ type PendingImportDiagnostic = Omit<
 type BaselineImportDiagnostic = Omit<PersistedImportDiagnostic, "targetFragmentPresent">;
 
 function emittedHeadingFragments(document: NormalizedDocument): HeadingFragments {
-  const fragments = new Map<string, string>();
+  const byReference = new Map<string, string>();
+  const bySlug = new Map<string, string>();
   const slugger = new GithubSlugger();
   if (needsGeneratedTitle(document.markdown)) slugGeneratedTitle(slugger, document.title);
   for (const heading of document.headings) {
     const fragment = slugger.slug(heading.text);
-    for (const key of [heading.text.normalize("NFC"), heading.slug.normalize("NFC")]) {
-      if (!fragments.has(key)) fragments.set(key, fragment);
+    const slug = heading.slug.normalize("NFC");
+    for (const key of [heading.text.normalize("NFC"), slug]) {
+      if (!byReference.has(key)) byReference.set(key, fragment);
     }
+    bySlug.set(slug, fragment);
   }
-  return fragments;
+  return { projectedMdx: document.projectedMdx, byReference, bySlug };
 }
 
 function headingFragment(link: SemanticLink, target: HeadingFragments | undefined): string {
   if (link.blockId) return link.blockId.normalize("NFC");
   const requested = link.heading?.trim().normalize("NFC");
   if (!requested) return "";
-  const emitted = target?.get(requested) ?? new GithubSlugger().slug(requested);
+  const emitted = target?.byReference.get(requested) ?? new GithubSlugger().slug(requested);
   return emitted || requested;
 }
 
@@ -345,7 +431,12 @@ function rewriteLinks(
   for (const link of doc.semanticLinks ?? []) {
     if (link.kind === "markdown") {
       if (!link.destinationRange) continue;
-      const replacement = rewriteMarkdownDestination(doc, link.target, sourceToOutput);
+      const replacement = rewriteMarkdownDestination(
+        doc,
+        link.target,
+        sourceToOutput,
+        sourceToHeadingFragments
+      );
       if (replacement === undefined || replacement === link.target) continue;
       addEdit(edits, { ...link.destinationRange, replacement });
       continue;
@@ -596,8 +687,10 @@ export async function writeOkfBundle(
     const rewritten = rewriteLinks(doc, sourceToOutput, sourceToHeadingFragments);
     const body = withTitle(doc.title, rewritten.markdown);
     if (diagnosticTargetOutputs.has(relPath) || rewritten.diagnostics.length > 0) {
-      const sourcePath = doc.resource?.split(/[?#]/, 1)[0] ?? doc.sourcePath ?? doc.sourceId;
-      const parsedBody = parseMarkdown(body, { mdx: /\.mdx$/i.test(sourcePath) });
+      const sourcePath = doc.resource ?? doc.sourcePath ?? doc.sourceId;
+      const parsedBody = parseMarkdown(body, {
+        mdx: !doc.projectedMdx && isMdxResource(sourcePath)
+      });
       if (diagnosticTargetOutputs.has(relPath)) {
         fragmentIndexes.set(
           relPath,
@@ -622,12 +715,18 @@ export async function writeOkfBundle(
         }
       }
     }
-    await fs.writeFile(absolute, `${frontmatter(doc, timestamp)}${body}\n`, "utf8");
+    const indexDescription = doc.projectedMdx
+      ? (doc.properties?.description ?? projectedDescription(rewritten.markdown))
+      : descriptionFromMarkdown(doc.markdown);
+    const description = doc.properties?.description ?? indexDescription;
+    await fs.writeFile(absolute, `${frontmatter(doc, timestamp, description)}${body}\n`, "utf8");
     written.push(relPath);
     concepts.push({
       relPath,
       title: titleForPath(relPath, doc.title),
-      description: descriptionFromMarkdown(doc.markdown)
+      description: doc.projectedMdx
+        ? markdownPlainText(indexDescription.replace(/\s+/g, " ").trim())
+        : indexDescription
     });
   }
   const importDiagnostics: PersistedImportDiagnostic[] = pendingImportDiagnostics.map(

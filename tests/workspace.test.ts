@@ -280,6 +280,27 @@ describe("workspace search", () => {
     expect(concept.title).toBe("Stripe Quickstart");
   });
 
+  it("binds section selectors to the source, even when overlapping documents are identical", async () => {
+    const okfyHome = await tempHome();
+    const [stripe, clerk] = await searchSources(okfyHome);
+    const workspace = new WorkspaceSearch([stripe!, { ...clerk!, search: stripe!.search }]);
+    const id = "guides/quickstart";
+    const stripeHit = workspace.search("checkout", { source: "stripe" })[0]!;
+    const clerkHit = workspace.search("checkout", { source: "clerk" })[0]!;
+    expect(stripeHit.section?.id).not.toBe(clerkHit.section?.id);
+
+    const sectionId = stripeHit.section!.id;
+    expect(() => workspace.readSection({ id, sectionId })).toThrow(WorkspaceError);
+    expect(workspace.readSection({ id, sectionId, source: "clerk" })).toBeUndefined();
+    expect(workspace.readSection({ id, sectionId, source: "stripe" })?.body).toContain(
+      "Create a checkout session with payment links."
+    );
+    const reloaded = new WorkspaceSearch(await searchSources(okfyHome));
+    expect(reloaded.readSection({ id, sectionId, source: "stripe" })).toEqual(
+      workspace.readSection({ id, sectionId, source: "stripe" })
+    );
+  });
+
   it("returns source_not_in_workspace for a valid but unselected source filter", async () => {
     const okfyHome = await tempHome();
     const workspace = new WorkspaceSearch(await searchSources(okfyHome), {

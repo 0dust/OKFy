@@ -275,6 +275,14 @@ describe("committed Obsidian vault behavioral proof", () => {
         message: `Unresolved Obsidian reference "${intentionalTarget}" in intentional-unresolved.md.`,
         sourcePath: "intentional-unresolved.md",
         rawTarget: intentionalTarget
+      },
+      {
+        severity: "warning",
+        code: "unresolved_mdx",
+        message:
+          "A dynamic MDX expression could not be resolved. A component’s visible output could not be resolved.",
+        sourcePath: "literal-regions.mdx",
+        rawTarget: "literal-regions.mdx"
       }
     ]);
 
@@ -330,7 +338,9 @@ describe("committed Obsidian vault behavioral proof", () => {
       force: true,
       stableTimestamps: true
     });
-    expect(warn).toHaveBeenCalledExactlyOnceWith("Warnings: 1 (unresolved_wikilink: 1)");
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      "Warnings: 2 (unresolved_mdx: 1, unresolved_wikilink: 1)"
+    );
     expect(log).toHaveBeenCalledWith("okfy import");
     expect(await readTree(firstBundle)).toEqual(await readTree(secondBundle));
 
